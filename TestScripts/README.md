@@ -21,6 +21,12 @@ through a Standard public IP but no inbound NSG ports are opened. Storage
 disables public blob access and shared-key authentication. Uploads use Entra
 authentication; short-lived user-delegation SAS URLs transport the build and
 diagnostics. Both VM identities receive blob reader access.
+Before starting the suite, a guest RunCommand obtains Storage tokens from IMDS
+and reads the private test blob using both the system-assigned identity and the
+user-assigned identity (selected by client ID). Storage 403 responses are retried
+within a shared ten-minute deadline; other failures stop setup immediately.
+If access never becomes ready, the run fails during setup rather than reporting
+an extension regression. This check does not change CSE's download retry behavior.
 
 Marketplace CSE is installed first. Managed RunCommand then atomically replaces
 the installed binary and shim with the local files, checking SHA-256 before and

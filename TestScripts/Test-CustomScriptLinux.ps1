@@ -265,13 +265,13 @@ function New-BlobSas {
 }
 
 function Invoke-TestRunCommand {
-    param([string] $Source, [string] $Name)
+    param([string] $Source, [string] $Name, [int] $TimeoutSeconds = 300)
     $state = Invoke-Deployment "rc-$Name" @(@{
         type = 'Microsoft.Compute/virtualMachines/runCommands'; apiVersion = '2024-07-01'
         name = "$($script:VmName)/cse-tip-guest"; location = $Region
         properties = "[parameters('command')]"
     }) @{ command = @{ value = @{
-        source = @{ script = $Source }; timeoutInSeconds = 300; asyncExecution = $false
+        source = @{ script = $Source }; timeoutInSeconds = $TimeoutSeconds; asyncExecution = $false
         treatFailureAsDeploymentFailure = $true
     } } }
     Assert-Equal $state Succeeded "RunCommand $Name deployment"
@@ -285,6 +285,53 @@ function Invoke-TestRunCommand {
     Assert-Equal $view.executionState Succeeded "RunCommand $Name execution"
     Assert-Equal $view.exitCode 0 "RunCommand $Name exit code"
     Assert-Contains $view.output 'CSE-TIP-GUEST-OK' "RunCommand $Name completion marker"
+}
+
+function Wait-ManagedIdentityBlobRead {
+    Write-Step 'Waiting for guest blob-read access with both managed identities (up to 10 minutes).'
+    $config = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((@{
+        blobUri = $script:PrivateUris[1]; clientId = $script:Identity.clientId
+    } | ConvertTo-Json -Compress)))
+    $python = @'
+import base64, json, sys, time, urllib.error, urllib.parse, urllib.request
+
+cfg = json.loads(base64.b64decode(sys.argv[1]))
+deadline = time.monotonic() + 600
+
+def remaining(identity):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("Guest blob-read readiness timed out after 600 seconds: " + identity)
+    return min(10, seconds)
+
+for identity, selector in (("system-assigned", {}), ("user-assigned", {"client_id": cfg["clientId"]})):
+    query = urllib.parse.urlencode({
+        "api-version": "2018-02-01", "resource": "https://storage.azure.com/", **selector
+    })
+    token_request = urllib.request.Request(
+        "http://169.254.169.254/metadata/identity/oauth2/token?" + query, headers={"Metadata": "true"})
+    while True:
+        with urllib.request.urlopen(token_request, timeout=remaining(identity)) as response:
+            token = json.load(response)["access_token"]
+        request = urllib.request.Request(cfg["blobUri"], headers={
+            "Authorization": "Bearer " + token, "x-ms-version": "2023-11-03"
+        })
+        try:
+            with urllib.request.urlopen(request, timeout=remaining(identity)) as response:
+                assert response.status == 200, "Unexpected blob-read status for " + identity
+                assert response.read() == b"private-storage-content", "Unexpected blob content for " + identity
+            print("Guest blob-read ready: " + identity, flush=True)
+            break
+        except urllib.error.HTTPError as error:
+            if error.code != 403:
+                raise
+            error.close()
+            print("Waiting for Storage RBAC propagation: " + identity + " (HTTP 403)", flush=True)
+        time.sleep(min(5, remaining(identity)))
+print("CSE-TIP-GUEST-OK")
+'@
+    $source = "set -eu`npython3 - '$config' <<'CSE_TIP_PYTHON'`n$($python -replace "`r", '')`nCSE_TIP_PYTHON`n"
+    Invoke-TestRunCommand $source 'identity-blob-readiness' -TimeoutSeconds 660
 }
 
 function Invoke-CseGuest {
@@ -698,6 +745,7 @@ function Start-CustomScriptValidation {
         $bootstrap = Invoke-CustomScriptDeployment @{ commandToExecute = 'echo cse-bootstrap' } @{}
         Assert-Equal $bootstrap.State Succeeded 'Marketplace CSE bootstrap'
         Invoke-CseGuest install @{ uris = $script:BinaryUris }
+        Wait-ManagedIdentityBlobRead
         Invoke-CustomScriptSuite
         $failed = @($script:Results | Where-Object { -not $_.passed })
         if ($failed.Count) { throw "$($failed.Count) of $($script:Results.Count) CSE TiP tests failed." }
