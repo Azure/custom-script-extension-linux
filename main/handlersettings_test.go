@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -114,16 +117,24 @@ func Test_handlerSettingsValidate_commandAndScript(t *testing.T) {
 
 func Test_parseAndValidateSettings_logicalValidation(t *testing.T) {
 	tests := []struct {
-		name     string
-		settings publicSettings
-		err      error
-		code     int
+		name      string
+		settings  publicSettings
+		protected map[string]interface{}
+		err       error
+		code      int
 	}{
 		{
 			name:     "command and script",
 			settings: publicSettings{CommandToExecute: "date", Script: "ZGF0ZQ=="},
 			err:      errCmdAndScript,
 			code:     errorutil.CustomerInput_commandToExecuteAndScriptBothSpecified,
+		},
+		{
+			name:      "public command and protected script",
+			settings:  publicSettings{CommandToExecute: "date"},
+			protected: map[string]interface{}{"script": "ZGF0ZQ=="},
+			err:       errCmdAndScript,
+			code:      errorutil.CustomerInput_commandToExecuteAndScriptBothSpecified,
 		},
 		{
 			name: "neither command nor script",
@@ -144,10 +155,32 @@ func Test_parseAndValidateSettings_logicalValidation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			tt.settings.FileURLs = []string{}
+			handler := map[string]interface{}{"publicSettings": tt.settings}
+			if tt.protected != nil {
+				cert := filepath.Join(dir, "test.crt")
+				key := filepath.Join(dir, "test.prv")
+				output, err := exec.Command("openssl", "req", "-x509", "-newkey", "rsa:2048",
+					"-keyout", key, "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=settings-test").CombinedOutput()
+				require.NoError(t, err, "%s", output)
+
+				protectedJSON, err := json.Marshal(tt.protected)
+				require.NoError(t, err)
+				cmd := exec.Command("openssl", "cms", "-encrypt", "-aes256", "-outform", "DER", cert)
+				cmd.Stdin = bytes.NewReader(protectedJSON)
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				encrypted, err := cmd.Output()
+				require.NoError(t, err, "%s", stderr.String())
+				handler["protectedSettings"] = base64.StdEncoding.EncodeToString(encrypted)
+				handler["protectedSettingsCertThumbprint"] = "test"
+
+				dir = filepath.Join(dir, "extension", "config")
+				require.NoError(t, os.MkdirAll(dir, 0700))
+			}
 			data, err := json.Marshal(map[string]interface{}{
 				"runtimeSettings": []interface{}{
 					map[string]interface{}{
-						"handlerSettings": map[string]interface{}{"publicSettings": tt.settings},
+						"handlerSettings": handler,
 					},
 				},
 			})

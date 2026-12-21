@@ -1,11 +1,11 @@
 # Linux Custom Script TiP test
 
-Run from the repository root in PowerShell 7.3 or later on Windows:
+Run from the repository root in PowerShell 7.3 or later on Windows, Linux, or macOS:
 
 ```powershell
 az login
 az account set --subscription <subscription-id>
-.\TestScripts\Test-CustomScriptLinux.ps1 -Region centraluseuap
+& (Join-Path '.' 'TestScripts' 'Test-CustomScriptLinux.ps1') -Region centraluseuap
 ```
 
 Requires Go (the version required by `go.mod`), Azure CLI, and an Azure **user**
@@ -66,7 +66,7 @@ still delay a run. Native operations have timeouts and minute-scale heartbeats.
 
 Timestamped, colored progress includes subscription/resource targets, deployment
 correlation IDs, per-case PASS/FAIL, and elapsed times. Artifacts are saved under
-`bin\functional-validation\<run>`: build hashes, target information, deployment
+`bin/functional-validation/<run>`: build hashes, target information, deployment
 records, instance views, `results.json`, and a guest diagnostic archive.
 RunCommand collects the archive on both success and failure; it includes agent
 and CSE logs, statuses and command output, **not** protected settings or keys.

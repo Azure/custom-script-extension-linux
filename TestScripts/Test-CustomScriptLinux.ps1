@@ -9,9 +9,9 @@ permissions. Creates billable resources; deletes only this run's resource group
 unless KeepResources is specified. No existing VM or resource group is reused.
 RunCommand installs and verifies the local binaries and collects guest diagnostics.
 .EXAMPLE
-.\TestScripts\Test-CustomScriptLinux.ps1
+& (Join-Path '.' 'TestScripts' 'Test-CustomScriptLinux.ps1')
 .EXAMPLE
-.\TestScripts\Test-CustomScriptLinux.ps1 -Region eastus2euap -KeepResources
+& (Join-Path '.' 'TestScripts' 'Test-CustomScriptLinux.ps1') -Region eastus2euap -KeepResources
 #>
 [CmdletBinding()]
 param(
@@ -209,16 +209,16 @@ function Build-CustomScript {
     $previous = @{ GOOS = $env:GOOS; GOARCH = $env:GOARCH; CGO_ENABLED = $env:CGO_ENABLED }
     try {
         $env:GOOS = 'linux'; $env:GOARCH = 'amd64'; $env:CGO_ENABLED = '0'
-        [xml]$manifest = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'misc\manifest.xml') -Raw
+        [xml]$manifest = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'misc' 'manifest.xml') -Raw
         $version = [string]$manifest.ExtensionImage.Version
         if (-not $version) { throw 'The extension manifest has no version.' }
         Push-Location $RepositoryRoot
         try {
             $null = Invoke-Native go @('build', '-tags', 'netgo,osusergo', '-ldflags', "-X main.Version=$version",
-                '-o', (Join-Path $script:OutputDirectory 'custom-script-extension'), '.\main') 'building local CSE'
+                '-o', (Join-Path $script:OutputDirectory 'custom-script-extension'), (Join-Path '.' 'main')) 'building local CSE'
         }
         finally { Pop-Location }
-        $shim = [IO.File]::ReadAllText((Join-Path $RepositoryRoot 'misc\custom-script-shim')) -replace "`r", ''
+        $shim = [IO.File]::ReadAllText((Join-Path $RepositoryRoot 'misc' 'custom-script-shim')) -replace "`r", ''
         [IO.File]::WriteAllText((Join-Path $script:OutputDirectory 'custom-script-shim'), $shim)
         $script:Hashes = @{}
         foreach ($name in @('custom-script-extension', 'custom-script-shim')) {
@@ -586,13 +586,13 @@ function Invoke-CustomScriptSuite {
         $snapshot = Invoke-CseGuest verify
         foreach ($name in $script:Hashes.Keys) { Assert-Equal $snapshot.hashes[$name] $script:Hashes[$name] "Installed $name hash" }
         foreach ($expected in $script:ExpectedErrors) {
-            $matches = @($snapshot.statuses.Values | ForEach-Object { $_ } | Where-Object {
+            $statusMatches = @($snapshot.statuses.Values | ForEach-Object { $_ } | Where-Object {
                 $text = $_ | ConvertTo-Json -Depth 30
                 $missing = @($expected.Expected | Where-Object { -not $text.Contains($_) })
                 $missing.Count -eq 0
             })
-            if (-not $matches.Count) { throw "Missing guest status for $($expected.Name)." }
-            $clarifications = @($matches | ForEach-Object { $_.status.substatus } |
+            if (-not $statusMatches.Count) { throw "Missing guest status for $($expected.Name)." }
+            $clarifications = @($statusMatches | ForEach-Object { $_.status.substatus } |
                 Where-Object { $_.name -eq 'ErrorClarification' -and $_.code -eq $expected.Code })
             if (-not $clarifications.Count) { throw "Guest status for $($expected.Name) lacks clarification code $($expected.Code)." }
         }
@@ -709,7 +709,7 @@ printf 'stderr:verified\n' >&2
 function Start-CustomScriptValidation {
     $repo = Split-Path -Parent $PSScriptRoot
     $script:RunId = [guid]::NewGuid().ToString('N')
-    $script:OutputDirectory = Join-Path $repo "bin\functional-validation\$([datetime]::UtcNow.ToString('yyyyMMddTHHmmss'))-$($script:RunId.Substring(0, 8))"
+    $script:OutputDirectory = Join-Path $repo 'bin' 'functional-validation' "$([datetime]::UtcNow.ToString('yyyyMMddTHHmmss'))-$($script:RunId.Substring(0, 8))"
     $script:PrivateDirectory = Join-Path ([IO.Path]::GetTempPath()) "cse-linux-tip-$($script:RunId)"
     $null = New-Item -ItemType Directory -Path $script:OutputDirectory, $script:PrivateDirectory
     $script:OwnsGroup = $false
@@ -781,7 +781,11 @@ function Start-CustomScriptValidation {
                 }
             }
         }
-        Remove-Item -LiteralPath $script:PrivateDirectory -Recurse -Force
+        try { Remove-Item -LiteralPath $script:PrivateDirectory -Recurse -Force -ErrorAction Stop }
+        catch {
+            Write-Warning "Private-directory cleanup failed: $(Protect-Text $_.Exception.Message)"
+            if (-not $failure) { $failure = $_ }
+        }
         Write-Step "Results and diagnostics: $($script:OutputDirectory)" Magenta
     }
     if ($failure) { throw $failure }
