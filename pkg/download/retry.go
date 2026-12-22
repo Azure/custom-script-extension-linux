@@ -47,12 +47,14 @@ func WithRetries(ctx *log.Context, f *os.File, downloaders []Downloader, sf Slee
 			// reset the last error before each retry
 			lastErr = nil
 			lastErrCode = 0
+			var nBytes int64
 			start := time.Now()
 			status, out, ewc := Download(ctx, d)
 			if ewc == nil {
 				// server returned status code 200 OK
 				// we have a response body, copy it to the file
-				nBytes, innerErr := io.CopyBuffer(f, out, make([]byte, writeBufSize))
+				var innerErr error
+				nBytes, innerErr = io.CopyBuffer(f, out, make([]byte, writeBufSize))
 				out.Close()
 				if innerErr == nil {
 					// we are done, close the response body, log time taken to download the file
@@ -66,6 +68,7 @@ func WithRetries(ctx *log.Context, f *os.File, downloaders []Downloader, sf Slee
 					// mark status as -1 so that we retry
 					status = -1
 					// clear out the contents of the file so as to not leave a partial file
+					// Abort all retries and downloaders if resetting fails; the destination cannot be safely reused.
 					if err := f.Truncate(0); err != nil {
 						return 0, vmextension.NewErrorWithClarificationPtr(errorutil.FileDownload_failedToTruncateFile, fmt.Errorf("failed to truncate partial download: %w", err))
 					}
@@ -87,7 +90,7 @@ func WithRetries(ctx *log.Context, f *os.File, downloaders []Downloader, sf Slee
 			// log the error, time elapsed, bytes downloaded, and close the response body
 			end := time.Since(start)
 
-			ctx.Log("error", fmt.Sprintf("file download failed with error '%s' : downloaded and saved %d bytes in %d milliseconds", lastErr, 0, end.Milliseconds()))
+			ctx.Log("error", fmt.Sprintf("file download failed with error '%s' : downloaded and saved %d bytes in %d milliseconds", lastErr, nBytes, end.Milliseconds()))
 
 			// status == -1 the value when there was no http request
 			if status != -1 && !isTransientHttpStatusCode(status) {

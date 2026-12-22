@@ -1,6 +1,7 @@
 package download_test
 
 import (
+	"bytes"
 	"fmt"
 	// "io/ioutil"
 	"net/http"
@@ -133,6 +134,43 @@ func TestWithRetries_interruptedDownload(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(dir, "test-file"))
 	require.NoError(t, err)
 	require.Equal(t, content, string(data))
+}
+
+func TestWithRetries_logsCopiedBytes(t *testing.T) {
+	_, file := CreateTestFile(t)
+	defer file.Close()
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			w.Header().Set("Content-Length", "10")
+			fmt.Fprint(w, "short")
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	var logs bytes.Buffer
+	ctx := log.NewContext(log.NewLogfmtLogger(&logs))
+	sr := new(sleepRecorder)
+	n, ewc := download.WithRetries(ctx, file, []download.Downloader{download.NewURLDownload(srv.URL)}, sr.Sleep)
+	require.NotNil(t, ewc)
+	require.Equal(t, errorutil.FileDownload_doesNotExist, ewc.ErrorCode)
+	require.Zero(t, n)
+	require.Equal(t, 2, requests)
+	require.Equal(t, sleepSchedule[:1], []time.Duration(*sr))
+
+	var failureLogs []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "file download failed with error") {
+			failureLogs = append(failureLogs, line)
+		}
+	}
+	require.Len(t, failureLogs, 2)
+	require.Contains(t, failureLogs[0], "downloaded and saved 5 bytes")
+	require.Contains(t, failureLogs[1], "downloaded and saved 0 bytes")
 }
 
 func TestWithRetries_truncateFailure(t *testing.T) {
